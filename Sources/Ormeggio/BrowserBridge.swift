@@ -92,6 +92,22 @@ enum BrowserBridge {
 
     // MARK: Profili di Chrome
 
+    /// Da macOS 27 le app che non hanno l'accesso completo al disco non possono più leggere i file di Chrome
+    /// (profili, schede, zoom): macOS nega senza chiedere. Vero se Chrome è installato ma il suo file
+    /// principale non si legge per un permesso mancante.
+    nonisolated static func chromeDataBlocked() -> Bool {
+        let url = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Google/Chrome/Local State")
+        do {
+            _ = try Data(contentsOf: url, options: [.uncached])
+            return false
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return false
+        } catch {
+            return true
+        }
+    }
+
     static func chromeProfiles() -> [ChromeProfile] {
         let url = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/Google/Chrome/Local State")

@@ -34,6 +34,9 @@ enum SpacesManager {
     private static let osVersion = ProcessInfo.processInfo.operatingSystemVersionString
     /// Il trascinamento tra scrivanie non ha funzionato in questo richiamo: non lo riprovo con le altre finestre.
     static var dragFailed = false
+    /// Mission Control non si riconosce su questa versione di macOS: fino al prossimo avvio non tocco le scrivanie.
+    private(set) static var missionControlUnreadable = false
+    private static var missionControlFailures = 0
 
     private static let skyLight = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY)
 
@@ -275,7 +278,12 @@ enum SpacesManager {
                              ignoring ghosts: Set<CGWindowID> = []) async -> (added: Int, removed: Int) {
         var added = 0
         var removed = 0
+        if missionControlUnreadable {
+            Log.write("Scrivanie non toccate: su questo macOS non riconosco ancora Mission Control")
+            return (0, 0)
+        }
         for attempt in 1...2 {
+            if missionControlUnreadable { break }
             guard DisplayManager.fingerprint(DisplayManager.activeDisplays()) == DisplayManager.fingerprint(displays) else {
                 Log.write("Monitor cambiati: non tocco le scrivanie")
                 break
@@ -344,6 +352,17 @@ enum SpacesManager {
         await Input.pause(0.5)
         groups = displayGroups(in: dockElement)
         Log.write("Mission Control: \(groups.count) monitor riconosciuti (\(groups.keys.map { "\($0)" }.joined(separator: ", ")))")
+        if groups.isEmpty {
+            // Mission Control non si riconosce. Può essere un attimo di lentezza, oppure questa versione di macOS
+            // l'ha cambiato: la prima volta lo descrivo nel registro; alla seconda di fila smetto di provarci
+            // fino al prossimo avvio, per non perdere secondi a ogni richiamo.
+            missionControlFailures += 1
+            if missionControlFailures == 1 { logStructure(of: dockElement) }
+            if missionControlFailures >= 2 { missionControlUnreadable = true }
+            toggleMissionControl()
+            await Input.pause(0.6)
+            return (0, 0)
+        }
         // Un monitor che non mi aspettavo vuol dire che i monitor sono cambiati: non tocco niente.
         if groups.keys.contains(where: { id in !displays.contains(where: { $0.id == id }) }) {
             Log.write("Mission Control mostra un monitor che non mi aspettavo: non tocco le scrivanie")
@@ -352,6 +371,7 @@ enum SpacesManager {
             return (0, 0)
         }
 
+        missionControlFailures = 0
         var added = 0
         var removed = 0
         for display in displays where toAdd[display.id] != nil || toRemove[display.id] != nil {
@@ -450,6 +470,8 @@ enum SpacesManager {
     private static func displayGroups(in dock: AXUIElement) -> [CGDirectDisplayID: AXUIElement] {
         var found: [AXUIElement] = []
         collect(identifier: "mc.display", in: dock, depth: 0, into: &found)
+        // Se il nome interno cambia con una versione di macOS, cerco i gruppi che dicono a quale monitor appartengono.
+        if found.isEmpty { collectWithDisplayID(in: dock, depth: 0, into: &found) }
         var result: [CGDirectDisplayID: AXUIElement] = [:]
         for group in found {
             var value: CFTypeRef?
@@ -466,10 +488,12 @@ enum SpacesManager {
         if let group {
             var buttons: [AXUIElement] = []
             collect(identifier: "mc.spaces.add", in: group, depth: 0, into: &buttons)
+            if buttons.isEmpty { collectAddButtons(in: group, depth: 0, into: &buttons) }
             if let button = buttons.first { return button }
         }
         var all: [AXUIElement] = []
         collect(identifier: "mc.spaces.add", in: dock, depth: 0, into: &all)
+        if all.isEmpty { collectAddButtons(in: dock, depth: 0, into: &all) }
         Log.write("Pulsanti + in Mission Control: \(all.count) " + all.map { button in
             WindowManager.position(of: button).map { "(\(Int($0.x)), \(Int($0.y)))" } ?? "(?)"
         }.joined(separator: " "))
@@ -500,6 +524,69 @@ enum SpacesManager {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
         NSWorkspace.shared.openApplication(at: url, configuration: configuration, completionHandler: nil)
+    }
+
+    /// Elementi che dicono a quale monitor appartengono (il primo per ramo).
+    private static func collectWithDisplayID(in element: AXUIElement, depth: Int, into result: inout [AXUIElement]) {
+        guard depth < 10 else { return }
+        var value: CFTypeRef?
+        if AXUIElementCopyAttributeValue(element, "AXDisplayID" as CFString, &value) == .success, value is NSNumber {
+            result.append(element)
+            return
+        }
+        for child in WindowManager.children(of: element) {
+            collectWithDisplayID(in: child, depth: depth + 1, into: &result)
+        }
+    }
+
+    /// Pulsanti per aggiungere una scrivania riconosciuti dal nome, se il nome interno è cambiato.
+    private static func collectAddButtons(in element: AXUIElement, depth: Int, into result: inout [AXUIElement]) {
+        guard depth < 10 else { return }
+        if WindowManager.stringAttribute(element, "AXRole") == "AXButton" {
+            let identifier = (WindowManager.stringAttribute(element, "AXIdentifier") ?? "").lowercased()
+            let text = [WindowManager.stringAttribute(element, "AXDescription"), WindowManager.stringAttribute(element, "AXTitle")]
+                .compactMap { $0?.lowercased() }.joined(separator: " ")
+            if identifier.contains("spaces.add") || identifier.hasSuffix(".add")
+                || text.contains("aggiungi scrivania") || text.contains("add desktop") || text.contains("nuova scrivania") {
+                result.append(element)
+                return
+            }
+        }
+        for child in WindowManager.children(of: element) {
+            collectAddButtons(in: child, depth: depth + 1, into: &result)
+        }
+    }
+
+    /// Testo da mettere nel registro quando descrivo Mission Control: solo nomi di sistema
+    /// (scrivanie, pulsanti), mai i titoli delle finestre.
+    static func safeText(_ text: String) -> String {
+        let lower = text.lowercased()
+        let allowed = ["scrivania", "desktop", "aggiungi scrivania", "add desktop", "spazi", "spaces", "mission control", "dock", "+"]
+        if allowed.contains(where: { lower.hasPrefix($0) }) { return "\"\(text.prefix(40))\"" }
+        return "testo(\(text.count))"
+    }
+
+    /// Scrive nel registro com'è fatto Mission Control, per adattare Ormeggio quando macOS lo cambia.
+    private static func logStructure(of dock: AXUIElement) {
+        var lines: [String] = []
+        func visit(_ element: AXUIElement, _ depth: Int) {
+            guard depth <= 7, lines.count < 120 else { return }
+            let role = WindowManager.stringAttribute(element, "AXRole") ?? "?"
+            let subrole = WindowManager.stringAttribute(element, "AXSubrole") ?? ""
+            let identifier = WindowManager.stringAttribute(element, "AXIdentifier") ?? ""
+            var displayID = ""
+            var value: CFTypeRef?
+            if AXUIElementCopyAttributeValue(element, "AXDisplayID" as CFString, &value) == .success, let number = value as? NSNumber {
+                displayID = " monitor=\(number)"
+            }
+            let text = [WindowManager.stringAttribute(element, "AXTitle"), WindowManager.stringAttribute(element, "AXDescription")]
+                .compactMap { $0 }.filter { !$0.isEmpty }.map(safeText).joined(separator: " / ")
+            let children = WindowManager.children(of: element)
+            lines.append(String(repeating: "  ", count: depth) + "\(role) \(subrole) id=\(identifier)\(displayID) \(text) figli=\(children.count)")
+            for child in children { visit(child, depth + 1) }
+        }
+        visit(dock, 0)
+        Log.write("Struttura di Mission Control, per adattare Ormeggio a questo macOS:\n" + lines.joined(separator: "\n"))
     }
 
     private static func collect(identifier: String, in element: AXUIElement, depth: Int, into result: inout [AXUIElement]) {

@@ -328,6 +328,18 @@ final class Engine {
         refreshState()
         var scene = capture(name: name)
         scene.autoApply = autoApply
+        if BrowserBridge.chromeDataBlocked(), let previous = store.scene(named: name) {
+            // macOS non mi lascia leggere schede e zoom di Chrome: tengo quelli della scena di prima,
+            // invece di cancellarli. Le finestre di Chrome sono le stesse finché Chrome resta aperto.
+            for index in scene.windows.indices where scene.windows[index].bundleID == BrowserBridge.chromeID && scene.windows[index].tabs == nil {
+                guard let id = scene.windows[index].windowID,
+                      let old = previous.windows.first(where: { $0.windowID == id }) else { continue }
+                scene.windows[index].tabs = old.tabs
+                if scene.windows[index].chromeProfile == nil { scene.windows[index].chromeProfile = old.chromeProfile }
+            }
+            scene.chromeZoom = previous.chromeZoom
+            Log.write("Dati di Chrome bloccati da macOS: tengo schede e zoom della scena salvata prima")
+        }
         store.save(scene)
         let savedID = store.scene(named: name)?.id
         activeSceneID = savedID
@@ -335,7 +347,7 @@ final class Engine {
         isBusy = false
         refreshState()
         reportSaved(scene)
-        if let savedID, scene.windows.contains(where: { $0.bundleID == BrowserBridge.chromeID }) {
+        if let savedID, scene.windows.contains(where: { $0.bundleID == BrowserBridge.chromeID }), !BrowserBridge.chromeDataBlocked() {
             scheduleChromeZoomRefresh(id: savedID)
         }
         Log.write("Scena \"\(name)\" salvata: \(scene.windows.count) finestre, \(scene.apps.count) app. "
@@ -731,7 +743,7 @@ final class Engine {
     private func scheduleChromeZoomRefresh(id: UUID) {
         Task { @MainActor in
             await Input.pause(12)
-            guard let scene = self.store.scene(id: id) else { return }
+            guard let scene = self.store.scene(id: id), !BrowserBridge.chromeDataBlocked() else { return }
             let profiles = BrowserBridge.chromeProfiles()
             let zoom = Engine.chromeZoom(for: scene.windows, profiles: profiles)
             guard zoom != scene.chromeZoom else { return }
@@ -886,7 +898,13 @@ final class Engine {
                 for saved in scene.displays {
                     guard let count = saved.spaceCount, let live = displays.first(where: { $0.key == saved.key }),
                           let have = layouts[live.id]?.count, have != count else { continue }
-                    spacesToFix.append("\(Engine.label(live.name, builtin: live.isBuiltin)) ha \(have) scrivanie, nella scena sono \(count)")
+                    let label = Engine.label(live.name, builtin: live.isBuiltin)
+                    if SpacesManager.missionControlUnreadable {
+                        // Il pulsante per sistemarle non servirebbe: lo dico e basta.
+                        notes.append(.init(text: "\(label) ha \(have) scrivanie, nella scena sono \(count). Su questa versione di macOS non riesco ancora ad aggiungerle o toglierle: le ho lasciate come sono.", tone: .info))
+                    } else {
+                        spacesToFix.append("\(label) ha \(have) scrivanie, nella scena sono \(count)")
+                    }
                 }
             }
         }
@@ -910,6 +928,8 @@ final class Engine {
                         notes.append(.init(text: "\(label): \(what), ora sono \(have) come nella scena"))
                     } else if have != count, !thorough {
                         continue
+                    } else if have != count, SpacesManager.missionControlUnreadable {
+                        notes.append(.init(text: "\(label): nella scena le scrivanie sono \(count), adesso sono \(have). Su questa versione di macOS non riesco ancora ad aggiungerle o toglierle.", tone: .info))
                     } else if have != count {
                         notes.append(.init(text: "\(label): nella scena le scrivanie sono \(count), adesso sono \(have). Non sono riuscito a sistemarle.", warning: true))
                     }
@@ -1042,8 +1062,14 @@ final class Engine {
         let sessions = usesChrome ? ChromeSession.windows(profiles: profiles) : []
         var reopened: [SavedWindow] = []
         var alreadyOpen: [String] = []
+        let chromeBlocked = usesChrome && BrowserBridge.chromeDataBlocked()
         for saved in unmatched {
             if launchedIDs.contains(saved.bundleID) { continue }
+            if saved.bundleID == BrowserBridge.chromeID, chromeBlocked {
+                // Senza poter vedere le schede aperte non so se questa finestra c'è già: riaprirla farebbe un doppione.
+                Log.write("Non riapro \"\(saved.title)\": macOS non mi lascia vedere le schede di Chrome, rischierei un doppione")
+                continue
+            }
             if saved.bundleID == BrowserBridge.chromeID, let twin = Engine.chromeTwin(of: saved, in: sessions) {
                 Log.write("Non riapro \"\(saved.title)\": le sue schede sono già aperte in un'altra finestra di Chrome (\(twin.tabs.count) schede, profilo \(twin.profile))")
                 alreadyOpen.append(windowName(saved, profiles: profiles))
@@ -1225,7 +1251,9 @@ final class Engine {
         // 12. Zoom di Chrome, sito per sito
         let chromeZoom = await applyChromeZoom(scene, assignments: assignments, displays: displays, profiles: profiles)
         if usesChrome {
-            if scene.chromeZoom == nil {
+            if BrowserBridge.chromeDataBlocked() {
+                notes.append(.init(text: "macOS non lascia più a Ormeggio leggere schede e zoom di Chrome: non riapro finestre di Chrome e non tocco lo zoom. Per riaverli: Impostazioni di Sistema, Privacy e sicurezza, Accesso completo al disco, accendi Ormeggio.", tone: .info))
+            } else if scene.chromeZoom == nil {
                 notes.append(.init(text: "Questa scena non contiene lo zoom di Chrome, quindi non l'ho toccato.", tone: .info))
             } else if !chromeZoom.applied.isEmpty {
                 notes.append(.init(text: "Zoom di Chrome rimesso: " + Engine.shortList(chromeZoom.applied)))
@@ -1488,6 +1516,11 @@ final class Engine {
         var notVisible: [String] = []
         guard let wanted = scene.chromeZoom,
               let chrome = NSRunningApplication.runningApplications(withBundleIdentifier: BrowserBridge.chromeID).first else { return (applied, failed, notVisible) }
+        // Senza poter leggere lo zoom attuale lo rimetterei a ogni richiamo, sito per sito: lo lascio com'è.
+        if BrowserBridge.chromeDataBlocked() {
+            Log.write("Zoom di Chrome: macOS non mi lascia leggerlo, lo lascio com'è")
+            return (applied, failed, notVisible)
+        }
         for (profile, hosts) in wanted.sorted(by: { $0.key < $1.key }) {
             let current = BrowserBridge.chromeZoomLevels(profile: profile)
             for (host, level) in hosts.sorted(by: { $0.key < $1.key }) {
@@ -2161,7 +2194,9 @@ final class Engine {
         lines.append("Automazione Chrome: \(BrowserBridge.automationStatus(bundleID: BrowserBridge.chromeID)) · Finder: \(BrowserBridge.automationStatus(bundleID: FinderBridge.bundleID))")
         let sessions = ChromeSession.windows(profiles: BrowserBridge.chromeProfiles())
         lines.append("Chrome dai file di sessione: \(sessions.count) finestre, \(sessions.reduce(0) { $0 + $1.tabs.count }) schede (" + Set(sessions.map(\.profile)).sorted().joined(separator: ", ") + ")")
+        lines.append("Dati di Chrome (profili, schede, zoom): " + (BrowserBridge.chromeDataBlocked() ? "bloccati da macOS, serve l'accesso completo al disco" : "leggibili"))
         lines.append("Lettura scrivanie: \(SpacesManager.isAvailable ? "disponibile" : "non disponibile")")
+        lines.append("Mission Control: " + (SpacesManager.missionControlUnreadable ? "non riconosciuto su questo macOS" : "ok o non ancora usato"))
         lines.append("Scorciatoie ctrl + frecce: \(Engine.desktopShortcutsEnabled ? "attive" : "DISATTIVATE")")
         lines.append("Impronta monitor: \(DisplayManager.fingerprint(displays))")
         for display in displays {

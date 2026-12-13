@@ -44,6 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else if !WindowManager.isTrusted(prompt: false) {
             repairPermissionAutomatically()
         }
+        explainChromeBlockOnce()
         engine.start()
         watchPermission()
         updater.onChange = { [weak self] in self?.updateIcon() }
@@ -176,6 +177,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         askAccessibility(delay: 0.6)
         watchPermission()
+    }
+
+    /// Da macOS 27 i file di Chrome si leggono solo con l'accesso completo al disco. Lo spiego una volta
+    /// per versione di macOS, con il pulsante che apre l'impostazione. È facoltativo: il resto funziona.
+    private func explainChromeBlockOnce() {
+        let os = ProcessInfo.processInfo.operatingSystemVersionString
+        guard BrowserBridge.chromeDataBlocked(),
+              UserDefaults.standard.string(forKey: "chromeBlockExplainedOn") != os else { return }
+        UserDefaults.standard.set(os, forKey: "chromeBlockExplainedOn")
+        Log.write("Dati di Chrome bloccati da macOS: lo spiego una volta")
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            HUD.shared.show(ActivityReport(
+                kind: .warning,
+                title: "Schede e zoom di Chrome: serve un permesso",
+                subtitle: "Questa versione di macOS non lascia più leggere i dati di Chrome",
+                lines: [
+                    .init(text: "Finestre, monitor e scrivanie funzionano come prima. Senza il permesso, Ormeggio non riapre le finestre di Chrome e non rimette lo zoom.", tone: .info),
+                    .init(text: "Per riaverli: in Impostazioni di Sistema, Privacy e sicurezza, Accesso completo al disco, accendi Ormeggio. Ormeggio legge solo la cartella di Chrome.", tone: .info)
+                ],
+                actionTitle: "Apri Impostazioni di Sistema",
+                action: {
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
+                        NSWorkspace.shared.open(url)
+                    }
+                },
+                offersReport: false
+            ))
+        }
     }
 
     /// Chiede il permesso di Accessibilità: macOS aggiunge Ormeggio all'elenco un attimo dopo.

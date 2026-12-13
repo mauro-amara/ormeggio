@@ -85,6 +85,8 @@ Icona di Ormeggio > **Impostazioni** > **Disinstalla Ormeggio…**. Toglie l'avv
 | Non vedo l'icona nella barra in alto | Sui Mac con la tacca nello schermo le icone di troppo finiscono dietro la tacca. Chiudi qualche altra app della barra, oppure riapri Ormeggio da Applicazioni. |
 | Il riquadro dice di non toccare mouse e tastiera | Ormeggio sta spostando le finestre: aspetta qualche secondo che finisca. |
 | Una finestra non torna al suo posto | Richiama di nuovo la scena. Se succede sempre, prepara una segnalazione. |
+| Le finestre di Chrome non si riaprono e lo zoom non torna (macOS 27 e successivi) | Da macOS 27 i dati di Chrome si leggono solo con un permesso in più: Impostazioni di Sistema > **Privacy e sicurezza** > **Accesso completo al disco**, accendi Ormeggio. È facoltativo: senza, tutto il resto funziona. |
+| Il riquadro dice che non riesce ad aggiungere o togliere scrivanie | Su alcune versioni di macOS Mission Control cambia e Ormeggio deve adattarsi. Le scrivanie restano come sono, il resto funziona. Prepara una segnalazione: serve per sistemarlo. |
 
 ### Se macOS non apre Ormeggio
 
@@ -107,7 +109,7 @@ Non serve aver trascinato Ormeggio in Applicazioni: questa riga lo scarica e lo 
 
 ## Privacy e sicurezza
 
-- **Permessi.** Ormeggio usa l'Accessibilità per spostare le finestre e, se concessa, l'Automazione per leggere schede e cartelle. Non chiede altro: niente registrazione dello schermo, niente accesso ai file.
+- **Permessi.** Ormeggio usa l'Accessibilità per spostare le finestre e, se concessa, l'Automazione per leggere schede e cartelle. Niente registrazione dello schermo. Da macOS 27, per leggere schede e zoom di Chrome serve anche l'Accesso completo al disco: è facoltativo, e Ormeggio lo usa solo per la cartella di Chrome (profili, schede aperte, zoom dei siti).
 - **Dati.** Scene e registro stanno in `~/Library/Application Support/Ormeggio`, leggibili solo dalla persona. Non escono dal Mac. Nel registro ci sono i titoli delle finestre e i nomi dei siti, mai gli indirizzi completi delle schede.
 - **Aggiornamenti.** Si scaricano solo da questo repository, in HTTPS. Prima di installare, Ormeggio controlla che il file sia identico a quello pubblicato (impronta SHA-256), che contenga proprio Ormeggio nella versione annunciata e che la firma sia intatta. Se un controllo non passa, l'aggiornamento non si installa. La compilazione usa solo git e gli strumenti di Apple, senza azioni di terzi, e fa gli stessi controlli prima di pubblicare.
 - **Limite noto.** L'app è firmata localmente, non con un certificato Developer ID di Apple. La sicurezza degli aggiornamenti dipende quindi dall'account GitHub che pubblica. Il passo successivo è firmare e certificare l'app con un account sviluppatore Apple: da lì si apre senza avvisi.
