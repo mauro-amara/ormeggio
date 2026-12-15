@@ -58,4 +58,17 @@ final class MatchingTests: XCTestCase {
         XCTAssertEqual(Engine.percent(0), 100)
         XCTAssertEqual(Engine.percent(log(1.1) / log(1.2)), 110)
     }
+
+    /// La finestra principale di un'app vince su una sua mini finestra che sta su tutte le scrivanie.
+    func testMainWindowBeatsPanelOnAllDesktops() {
+        let saved = CGRect(x: 0, y: 0, width: 1920, height: 1050)
+        let main = Engine.fallbackCost(savedFrame: saved, savedDesktop: 1, savedDisplay: "dell",
+                                       frame: CGRect(x: 0, y: 0, width: 1900, height: 1040), desktop: 1, display: "dell", minimized: false)
+        let panel = Engine.fallbackCost(savedFrame: saved, savedDesktop: 1, savedDisplay: "dell",
+                                        frame: CGRect(x: 0, y: 0, width: 600, height: 400), desktop: nil, display: "dell", minimized: false)
+        let docked = Engine.fallbackCost(savedFrame: saved, savedDesktop: 1, savedDisplay: "dell",
+                                         frame: CGRect(x: 0, y: 0, width: 1920, height: 1050), desktop: nil, display: "dell", minimized: true)
+        XCTAssertLessThan(main, panel)
+        XCTAssertLessThan(docked, panel)
+    }
 }

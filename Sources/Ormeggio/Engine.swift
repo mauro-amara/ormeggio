@@ -1724,14 +1724,33 @@ final class Engine {
             let browserTabs = (window.tabs ?? []).filter { !BrowserBridge.isMeeting($0) }
             let reopenable = window.folderPath != nil || window.documentURL != nil
                 || (BrowserBridge.isBrowser(window.bundleID) && !browserTabs.isEmpty)
-            if !(strict && reopenable),
-               let found = available.firstIndex(where: { $0.bundleID == window.bundleID && Engine.sameProfile(window, $0) }) {
+            // Tra le finestre aperte della stessa app scelgo la più adatta, non la prima: una finestrella
+            // su tutte le scrivanie (un pannello, una mini finestra) non prende il posto della finestra principale.
+            let candidates = available.indices.filter { available[$0].bundleID == window.bundleID && Engine.sameProfile(window, available[$0]) }
+            let cost = { (index: Int) -> Double in
+                let candidate = available[index]
+                return Engine.fallbackCost(savedFrame: window.frame.cgRect, savedDesktop: window.desktop, savedDisplay: window.displayKey,
+                                           frame: candidate.frame, desktop: candidate.desktop, display: candidate.displayKey,
+                                           minimized: candidate.isMinimized)
+            }
+            if !(strict && reopenable), let found = candidates.min(by: { cost($0) < cost($1) }) {
                 assignments.append(Assignment(saved: window, tracked: available.remove(at: found)))
             } else {
                 unmatched.append(window)
             }
         }
         return (assignments, unmatched)
+    }
+
+    /// Quanto una finestra aperta è adatta a prendere il posto di una salvata della stessa app, quando numero,
+    /// schede e titolo non bastano a dirlo. Più basso è meglio. Le finestre su tutte le scrivanie (pannelli,
+    /// mini finestre) vengono per ultime; poi conta quanto somiglia la misura, poi il monitor.
+    static func fallbackCost(savedFrame: CGRect, savedDesktop: Int?, savedDisplay: String,
+                             frame: CGRect, desktop: Int?, display: String, minimized: Bool) -> Double {
+        var cost = abs(savedFrame.width - frame.width) + abs(savedFrame.height - frame.height)
+        if savedDesktop != nil, desktop == nil, !minimized { cost += 10_000 }
+        if display != savedDisplay { cost += 500 }
+        return cost
     }
 
     /// Una pagina riconosciuta per sito e percorso, senza parametri e senza #: così la posta in arrivo

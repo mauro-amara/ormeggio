@@ -341,8 +341,14 @@ enum SpacesManager {
         }
         var dockElement = AXUIElementCreateApplication(dock.processIdentifier)
         let overlaysBefore = Set(systemOverlayWindows())
-        toggleMissionControl()
         var openedWithKeys = false
+        // Se Mission Control è già aperto lo uso così com'è: aprirlo di nuovo lo chiuderebbe.
+        let alreadyOpen = findMissionControl() != nil
+        if alreadyOpen {
+            Log.write("Mission Control era già aperto: lo uso")
+        } else {
+            toggleMissionControl()
+        }
 
         // Aspetto che Mission Control sia aperto (fino a 3 secondi). Lo cerco nel Dock e negli altri processi
         // di sistema: su qualche versione di macOS non lo disegna più il Dock. Se non si è aperto niente,
@@ -390,17 +396,13 @@ enum SpacesManager {
             }
             if missionControlFailures >= 2 { missionControlUnreadable = true }
             // Lo chiudo solo se qualcosa si è aperto, per non aprirlo per sbaglio.
-            if opened {
-                if openedWithKeys { pressMissionControlKeys() } else { toggleMissionControl() }
-                await Input.pause(0.6)
-            }
+            if opened { await closeMissionControl(openedWithKeys: openedWithKeys) }
             return (0, 0)
         }
         // Un monitor che non mi aspettavo vuol dire che i monitor sono cambiati: non tocco niente.
         if groups.keys.contains(where: { id in !displays.contains(where: { $0.id == id }) }) {
             Log.write("Mission Control mostra un monitor che non mi aspettavo: non tocco le scrivanie")
-            if openedWithKeys { pressMissionControlKeys() } else { toggleMissionControl() }
-            await Input.pause(0.6)
+            await closeMissionControl(openedWithKeys: openedWithKeys)
             return (0, 0)
         }
 
@@ -482,8 +484,7 @@ enum SpacesManager {
         }
 
         await Input.pause(0.3)
-        if openedWithKeys { pressMissionControlKeys() } else { toggleMissionControl() }
-        await Input.pause(0.6)
+        await closeMissionControl(openedWithKeys: openedWithKeys)
         return (added, removed)
     }
 
@@ -566,6 +567,19 @@ enum SpacesManager {
                 Task { @MainActor in Log.write("Mission Control non si è aperto: \(error.localizedDescription)") }
             }
         }
+    }
+
+    /// Chiude Mission Control e controlla che sia chiuso davvero. Su macOS 27 riaprire l'app di Mission Control
+    /// non sempre lo chiude: in quel caso premo Esc, che lo chiude sempre. Esc lo premo solo se è ancora aperto.
+    private static func closeMissionControl(openedWithKeys: Bool) async {
+        if openedWithKeys { pressMissionControlKeys() } else { toggleMissionControl() }
+        for _ in 0..<6 {
+            await Input.pause(0.2)
+            if findMissionControl() == nil { return }
+        }
+        Input.key(53, flags: [])
+        await Input.pause(0.4)
+        Log.write(findMissionControl() == nil ? "Mission Control chiuso con Esc" : "Mission Control resta aperto: non riesco a chiuderlo")
     }
 
     /// Seconda strada per aprire o chiudere Mission Control: la scorciatoia ctrl + freccia su.
