@@ -339,34 +339,67 @@ enum SpacesManager {
             Log.write("Dock non trovato: scrivanie non modificate")
             return (0, 0)
         }
-        let dockElement = AXUIElementCreateApplication(dock.processIdentifier)
+        var dockElement = AXUIElementCreateApplication(dock.processIdentifier)
+        let overlaysBefore = Set(systemOverlayWindows())
         toggleMissionControl()
+        var openedWithKeys = false
 
-        // Aspetto che Mission Control sia aperto (fino a 3 secondi).
+        // Aspetto che Mission Control sia aperto (fino a 3 secondi). Lo cerco nel Dock e negli altri processi
+        // di sistema: su qualche versione di macOS non lo disegna più il Dock. Se non si è aperto niente,
+        // provo la scorciatoia ctrl + freccia su.
         var groups: [CGDirectDisplayID: AXUIElement] = [:]
+        var host = "com.apple.dock"
         for _ in 0..<12 {
             await Input.pause(0.25)
-            groups = displayGroups(in: dockElement)
-            if !groups.isEmpty { break }
+            if let found = findMissionControl() {
+                (host, dockElement, groups) = found
+                break
+            }
+        }
+        if groups.isEmpty && Set(systemOverlayWindows()) == overlaysBefore {
+            // Non si è aperto niente: provo la scorciatoia. Solo adesso, per non chiuderlo mentre si apre.
+            pressMissionControlKeys()
+            openedWithKeys = true
+            for _ in 0..<8 {
+                await Input.pause(0.25)
+                if let found = findMissionControl() {
+                    (host, dockElement, groups) = found
+                    break
+                }
+            }
         }
         await Input.pause(0.5)
-        groups = displayGroups(in: dockElement)
-        Log.write("Mission Control: \(groups.count) monitor riconosciuti (\(groups.keys.map { "\($0)" }.joined(separator: ", ")))")
+        if let found = findMissionControl() { (host, dockElement, groups) = found }
+        Log.write("Mission Control: \(groups.count) monitor riconosciuti (\(groups.keys.map { "\($0)" }.joined(separator: ", ")))"
+                  + (groups.isEmpty ? "" : " in \(host)") + (openedWithKeys ? ", aperto con ctrl + freccia su" : ""))
         if groups.isEmpty {
             // Mission Control non si riconosce. Può essere un attimo di lentezza, oppure questa versione di macOS
             // l'ha cambiato: la prima volta lo descrivo nel registro; alla seconda di fila smetto di provarci
             // fino al prossimo avvio, per non perdere secondi a ogni richiamo.
+            let overlaysNow = systemOverlayWindows()
+            let opened = !Set(overlaysNow).subtracting(overlaysBefore).isEmpty
             missionControlFailures += 1
-            if missionControlFailures == 1 { logStructure(of: dockElement) }
+            if missionControlFailures == 1 {
+                Log.write("Finestre di sistema prima: " + overlaysBefore.sorted().joined(separator: "; "))
+                Log.write("Finestre di sistema adesso: " + overlaysNow.joined(separator: "; "))
+                for id in missionControlHosts where id != "com.apple.dock" {
+                    guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: id).first else { continue }
+                    logStructure(of: AXUIElementCreateApplication(app.processIdentifier), title: id, maxLines: 40)
+                }
+                logStructure(of: dockElement, title: "com.apple.dock", maxLines: 60)
+            }
             if missionControlFailures >= 2 { missionControlUnreadable = true }
-            toggleMissionControl()
-            await Input.pause(0.6)
+            // Lo chiudo solo se qualcosa si è aperto, per non aprirlo per sbaglio.
+            if opened {
+                if openedWithKeys { pressMissionControlKeys() } else { toggleMissionControl() }
+                await Input.pause(0.6)
+            }
             return (0, 0)
         }
         // Un monitor che non mi aspettavo vuol dire che i monitor sono cambiati: non tocco niente.
         if groups.keys.contains(where: { id in !displays.contains(where: { $0.id == id }) }) {
             Log.write("Mission Control mostra un monitor che non mi aspettavo: non tocco le scrivanie")
-            toggleMissionControl()
+            if openedWithKeys { pressMissionControlKeys() } else { toggleMissionControl() }
             await Input.pause(0.6)
             return (0, 0)
         }
@@ -449,7 +482,7 @@ enum SpacesManager {
         }
 
         await Input.pause(0.3)
-        toggleMissionControl()
+        if openedWithKeys { pressMissionControlKeys() } else { toggleMissionControl() }
         await Input.pause(0.6)
         return (added, removed)
     }
@@ -521,9 +554,64 @@ enum SpacesManager {
 
     private static func toggleMissionControl() {
         let url = URL(fileURLWithPath: "/System/Applications/Mission Control.app")
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            Log.write("Mission Control: l'app di sistema non c'è in /System/Applications, uso ctrl + freccia su")
+            pressMissionControlKeys()
+            return
+        }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
-        NSWorkspace.shared.openApplication(at: url, configuration: configuration, completionHandler: nil)
+        NSWorkspace.shared.openApplication(at: url, configuration: configuration) { _, error in
+            if let error {
+                Task { @MainActor in Log.write("Mission Control non si è aperto: \(error.localizedDescription)") }
+            }
+        }
+    }
+
+    /// Seconda strada per aprire o chiudere Mission Control: la scorciatoia ctrl + freccia su.
+    private static func pressMissionControlKeys() {
+        Input.key(126, flags: .maskControl)
+    }
+
+    /// Processi che su qualche versione di macOS disegnano Mission Control. Su macOS 26 e prima è il Dock.
+    private static let missionControlHosts = [
+        "com.apple.dock", "com.apple.WindowManager", "com.apple.exposelauncher",
+        "com.apple.controlcenter", "com.apple.systemuiserver"
+    ]
+
+    /// Cerca Mission Control aperto nei processi che possono disegnarlo.
+    private static func findMissionControl() -> (host: String, root: AXUIElement, groups: [CGDirectDisplayID: AXUIElement])? {
+        for id in missionControlHosts {
+            guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: id).first else { continue }
+            let root = AXUIElementCreateApplication(app.processIdentifier)
+            // Di solito Mission Control è tra i figli dell'app; su qualche versione può essere una sua finestra.
+            for element in [root] + axWindows(of: root) {
+                let groups = displayGroups(in: element)
+                if !groups.isEmpty { return (id, element, groups) }
+            }
+        }
+        return nil
+    }
+
+    private static func axWindows(of app: AXUIElement) -> [AXUIElement] {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success,
+              let windows = value as? [AXUIElement] else { return [] }
+        return windows
+    }
+
+    /// Finestre di sistema in vista (Dock, gestione finestre): servono a capire se Mission Control si è aperto.
+    /// Sono finestre di macOS, non delle app della persona: nome, livello e misura non contengono dati personali.
+    private static func systemOverlayWindows() -> [String] {
+        let hosts: Set<String> = ["Dock", "WindowManager", "Mission Control", "Control Center", "Centro di Controllo"]
+        guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else { return [] }
+        return info.compactMap { window in
+            guard let owner = window[kCGWindowOwnerName as String] as? String, hosts.contains(owner) else { return nil }
+            let layer = window[kCGWindowLayer as String] as? Int ?? 0
+            let bounds = window[kCGWindowBounds as String] as? [String: CGFloat] ?? [:]
+            let name = (window[kCGWindowName as String] as? String).map(safeText) ?? ""
+            return "\(owner) livello \(layer) \(Int(bounds["Width"] ?? 0))x\(Int(bounds["Height"] ?? 0)) \(name)"
+        }
     }
 
     /// Elementi che dicono a quale monitor appartengono (il primo per ramo).
@@ -567,10 +655,10 @@ enum SpacesManager {
     }
 
     /// Scrive nel registro com'è fatto Mission Control, per adattare Ormeggio quando macOS lo cambia.
-    private static func logStructure(of dock: AXUIElement) {
+    private static func logStructure(of dock: AXUIElement, title: String, maxLines: Int) {
         var lines: [String] = []
         func visit(_ element: AXUIElement, _ depth: Int) {
-            guard depth <= 7, lines.count < 120 else { return }
+            guard depth <= 7, lines.count < maxLines else { return }
             let role = WindowManager.stringAttribute(element, "AXRole") ?? "?"
             let subrole = WindowManager.stringAttribute(element, "AXSubrole") ?? ""
             let identifier = WindowManager.stringAttribute(element, "AXIdentifier") ?? ""
@@ -586,7 +674,11 @@ enum SpacesManager {
             for child in children { visit(child, depth + 1) }
         }
         visit(dock, 0)
-        Log.write("Struttura di Mission Control, per adattare Ormeggio a questo macOS:\n" + lines.joined(separator: "\n"))
+        for window in axWindows(of: dock) where lines.count < maxLines {
+            lines.append("(finestra dell'app)")
+            visit(window, 1)
+        }
+        Log.write("Struttura di \(title), per adattare Ormeggio a questo macOS:\n" + lines.joined(separator: "\n"))
     }
 
     private static func collect(identifier: String, in element: AXUIElement, depth: Int, into result: inout [AXUIElement]) {
