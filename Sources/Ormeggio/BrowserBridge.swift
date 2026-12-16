@@ -9,6 +9,14 @@ struct BrowserWindowInfo {
     let title: String
     let frame: CGRect
     let urls: [String]
+    /// Posizione della scheda in primo piano, da 1. Nil se il browser non l'ha detta.
+    var activeIndex: Int? = nil
+
+    /// Indirizzo della scheda in primo piano.
+    var activeURL: String? {
+        guard let activeIndex, urls.indices.contains(activeIndex - 1) else { return nil }
+        return urls[activeIndex - 1]
+    }
 }
 
 struct ChromeProfile {
@@ -34,29 +42,72 @@ enum BrowserBridge {
     static func windows(bundleID: String) -> [BrowserWindowInfo] {
         guard NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first != nil else { return [] }
         let appName = bundleID == chromeID ? "Google Chrome" : "Safari"
+        // Scheda in primo piano: Chrome e Safari la chiamano in modo diverso.
+        let activeLine = bundleID == chromeID
+            ? "set ai to (active tab index of w) as text"
+            : "set ai to (index of current tab of w) as text"
+        // I separatori sono definiti fuori dal blocco "tell": dentro, la parola "tab" per il browser
+        // è una scheda, non il carattere di tabulazione, e il risultato non si leggerebbe più.
+        // Ogni dato ha il suo try: se macOS ne nega uno (per esempio la posizione), restano gli altri.
         let source = """
+        set tb to (character id 9)
+        set nl to (character id 10)
+        set sep to (character id 30)
+        set output to ""
         tell application "\(appName)"
-            set output to ""
-            set sep to (character id 30)
             repeat with w in every window
                 try
-                    set b to bounds of w
                     set addresses to ""
-                    repeat with t in every tab of w
-                        set addresses to addresses & (URL of t) & sep
-                    end repeat
+                    try
+                        -- Tutti gli indirizzi con una sola domanda al browser: è molto più veloce.
+                        set urlList to URL of every tab of w
+                        repeat with u in urlList
+                            set addresses to addresses & ((contents of u) as text) & sep
+                        end repeat
+                    on error
+                        set addresses to ""
+                        repeat with t in every tab of w
+                            try
+                                set addresses to addresses & (URL of t) & sep
+                            end try
+                        end repeat
+                    end try
                     set wid to ""
                     try
                         set wid to (id of w) as text
                     end try
-                    set output to output & (index of w) & tab & wid & tab & (name of w) & tab & (item 1 of b) & tab & (item 2 of b) & tab & (item 3 of b) & tab & (item 4 of b) & tab & addresses & linefeed
+                    set wname to ""
+                    try
+                        set wname to (name of w) as text
+                    end try
+                    set bl to "0"
+                    set bt to "0"
+                    set br to "0"
+                    set bb to "0"
+                    try
+                        set b to bounds of w
+                        set bl to (item 1 of b) as text
+                        set bt to (item 2 of b) as text
+                        set br to (item 3 of b) as text
+                        set bb to (item 4 of b) as text
+                    end try
+                    set ai to ""
+                    try
+                        \(activeLine)
+                    end try
+                    set output to output & ((index of w) as text) & tb & wid & tb & wname & tb & bl & tb & bt & tb & br & tb & bb & tb & addresses & tb & ai & nl
                 end try
             end repeat
-            return output
         end tell
+        return output
         """
         guard let text = run(source) else { return [] }
-        return text.split(separator: "\n").compactMap { line -> BrowserWindowInfo? in
+        return parseWindows(text)
+    }
+
+    /// Legge il testo restituito dallo script: una riga per finestra, campi separati da tabulazione.
+    nonisolated static func parseWindows(_ text: String) -> [BrowserWindowInfo] {
+        text.split(separator: "\n").compactMap { line -> BrowserWindowInfo? in
             let parts = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
             guard parts.count >= 8, let index = Int(parts[0]),
                   let left = Double(parts[3]), let top = Double(parts[4]),
@@ -67,7 +118,8 @@ enum BrowserBridge {
                 id: Int(parts[1]),
                 title: parts[2],
                 frame: CGRect(x: left, y: top, width: right - left, height: bottom - top),
-                urls: urls
+                urls: urls,
+                activeIndex: parts.count > 8 ? Int(parts[8]) : nil
             )
         }
     }

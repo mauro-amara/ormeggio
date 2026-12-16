@@ -37,6 +37,8 @@ enum SpacesManager {
     /// Mission Control non si riconosce su questa versione di macOS: fino al prossimo avvio non tocco le scrivanie.
     private(set) static var missionControlUnreadable = false
     private static var missionControlFailures = 0
+    /// Scrivanie in più lasciate nell'ultimo giro, per monitor, perché avevano finestre della scena non riconosciute.
+    private(set) static var keptForUnknownWindows: [CGDirectDisplayID: Int] = [:]
 
     private static let skyLight = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY)
 
@@ -275,9 +277,11 @@ enum SpacesManager {
     /// (macOS sposta le finestre su un'altra scrivania).
     static func adjustSpaces(wanted: [CGDirectDisplayID: Int], displays: [LiveDisplay], allowRemove: Bool,
                              removeOccupied: Bool = false,
-                             ignoring ghosts: Set<CGWindowID> = []) async -> (added: Int, removed: Int) {
+                             ignoring ghosts: Set<CGWindowID> = [],
+                             protecting protectedApps: Set<pid_t> = []) async -> (added: Int, removed: Int) {
         var added = 0
         var removed = 0
+        keptForUnknownWindows = [:]
         if missionControlUnreadable {
             Log.write("Scrivanie non toccate: su questo macOS non riconosco ancora Mission Control")
             return (0, 0)
@@ -299,7 +303,7 @@ enum SpacesManager {
             guard !toAdd.isEmpty || !toRemove.isEmpty else { break }
             Log.write("Scrivanie, tentativo \(attempt): da aggiungere \(describe(toAdd, displays)), da togliere \(describe(toRemove, displays))")
             let result = await missionControlPass(toAdd: toAdd, toRemove: toRemove, current: current, displays: displays,
-                                                  removeOccupied: removeOccupied, ignoring: ghosts)
+                                                  removeOccupied: removeOccupied, ignoring: ghosts, protecting: protectedApps)
             added += result.added
             removed += result.removed
             await Input.pause(0.4)
@@ -334,7 +338,8 @@ enum SpacesManager {
     private static func missionControlPass(toAdd: [CGDirectDisplayID: Int], toRemove: [CGDirectDisplayID: Int],
                                            current: [CGDirectDisplayID: DesktopLayout],
                                            displays: [LiveDisplay], removeOccupied: Bool,
-                                           ignoring ghosts: Set<CGWindowID>) async -> (added: Int, removed: Int) {
+                                           ignoring ghosts: Set<CGWindowID>,
+                                           protecting protectedApps: Set<pid_t>) async -> (added: Int, removed: Int) {
         guard let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first else {
             Log.write("Dock non trovato: scrivanie non modificate")
             return (0, 0)
@@ -460,16 +465,26 @@ enum SpacesManager {
                     let keep = userCount - count
                     let spaceIDs = current[display.id]?.spaceIDs ?? []
                     let occupied = occupiedSpaces(ignoring: ghosts)
+                    let guarded = protectedApps.isEmpty ? [] : occupiedSpaces(ignoring: ghosts, only: protectedApps)
                     var removable: [AXUIElement] = []
+                    var keptHere = 0
                     for (position, button) in buttons.enumerated().reversed() where position >= keep {
                         let busy = spaceIDs[safe: position].map { occupied.contains($0) } ?? true
                         if busy && !removeOccupied {
                             Log.write("Scrivania \(position + 1) di \(display.name): in più ma con finestre, la toglie il richiamo completo")
                             continue
                         }
+                        // Togliendola, macOS sposterebbe le sue finestre su un'altra scrivania dello stesso monitor.
+                        // Se tra queste ci può essere una finestra della scena che non ho riconosciuto, la lascio.
+                        if busy, spaceIDs[safe: position].map({ guarded.contains($0) }) ?? true, !protectedApps.isEmpty {
+                            Log.write("Scrivania \(position + 1) di \(display.name): in più, ma ha finestre di app della scena che non ho riconosciuto: la lascio")
+                            keptHere += 1
+                            continue
+                        }
                         Log.write("Scrivania \(position + 1) di \(display.name): in più" + (busy ? ", con finestre" : ", vuota") + ", la tolgo")
                         removable.append(button)
                     }
+                    keptForUnknownWindows[display.id] = keptHere > 0 ? keptHere : nil
                     for button in removable {
                         guard let action = removeAction(of: button) else {
                             Log.write("Azione per togliere la scrivania non trovata")
@@ -488,9 +503,9 @@ enum SpacesManager {
         return (added, removed)
     }
 
-    /// Scrivanie su cui c'è almeno una finestra normale di un'app.
-    static func occupiedSpaces(ignoring ghosts: Set<CGWindowID> = []) -> Set<Int> {
-        let regular = Set(WindowManager.regularApps().map(\.processIdentifier))
+    /// Scrivanie su cui c'è almeno una finestra normale di un'app. Con only, solo le finestre di quelle app.
+    static func occupiedSpaces(ignoring ghosts: Set<CGWindowID> = [], only apps: Set<pid_t>? = nil) -> Set<Int> {
+        let regular = apps ?? Set(WindowManager.regularApps().map(\.processIdentifier))
         var result = Set<Int>()
         for window in WindowManager.systemWindows()
         where regular.contains(window.pid) && !ghosts.contains(window.id)

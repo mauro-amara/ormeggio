@@ -212,7 +212,8 @@ enum ChromeSession {
             }
         }
         let unmatched = windows.indices.filter { result[$0] == nil }
-        if !unmatched.isEmpty {
+        // Senza nessuna sessione letta (file di Chrome bloccati) la riga non dice niente: non la scrivo.
+        if !unmatched.isEmpty, !sessions.isEmpty {
             var open: [String] = []
             for index in unmatched {
                 let window = windows[index]

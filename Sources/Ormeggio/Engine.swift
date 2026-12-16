@@ -387,7 +387,7 @@ final class Engine {
             runningIDs.contains(bundleID) && BrowserBridge.automationCode(bundleID: bundleID, ask: false) == 0
         }
         let finderFolders = scriptable(FinderBridge.bundleID) ? FinderBridge.openFolders() : []
-        var chromeInfos = scriptable(BrowserBridge.chromeID) ? BrowserBridge.windows(bundleID: BrowserBridge.chromeID) : []
+        let chromeInfos = scriptable(BrowserBridge.chromeID) ? BrowserBridge.windows(bundleID: BrowserBridge.chromeID) : []
         var safariInfos = scriptable(BrowserBridge.safariID) ? BrowserBridge.windows(bundleID: BrowserBridge.safariID) : []
         let profiles = runningIDs.contains(BrowserBridge.chromeID) ? BrowserBridge.chromeProfiles() : []
         // Schede, profilo e posizione di ogni finestra di Chrome, dai file di sessione: nessun permesso.
@@ -425,6 +425,18 @@ final class Engine {
         var sessionFor: [Int: ChromeSessionWindow] = [:]
         for (position, trackedIndex) in chromeIndices.enumerated() {
             if let session = chromeFound[position] { sessionFor[trackedIndex] = session }
+        }
+        // Le finestre senza sessione (da macOS 27 i file di Chrome possono essere bloccati): schede da AppleScript.
+        let withoutSession = chromeIndices.filter { sessionFor[$0] == nil }
+        let scriptPairs = Engine.pairScriptWindows(
+            withoutSession.map { (title: tracked[$0].title, frame: tracked[$0].frame, document: tracked[$0].document) },
+            with: chromeInfos)
+        var scriptFor: [Int: BrowserWindowInfo] = [:]
+        for (position, trackedIndex) in withoutSession.enumerated() {
+            if let found = scriptPairs[position] { scriptFor[trackedIndex] = chromeInfos[found] }
+        }
+        if !withoutSession.isEmpty {
+            Log.write("Schede di Chrome chieste a Chrome: \(chromeInfos.count) finestre lette, \(scriptFor.count) di \(withoutSession.count) riconosciute")
         }
 
         var unusedFolders = finderFolders
@@ -472,8 +484,7 @@ final class Engine {
                     saved.tabs = session.tabs
                     if saved.chromeProfile == nil { saved.chromeProfile = session.profile }
                     if saved.title.isEmpty { saved.title = session.activeTitle }
-                } else if let match = BrowserBridge.match(title: item.title, frame: item.frame, in: chromeInfos) {
-                    let info = chromeInfos.remove(at: match)
+                } else if let info = scriptFor[trackedIndex], !info.urls.isEmpty {
                     saved.tabs = info.urls
                     if saved.title.isEmpty { saved.title = info.title }
                 }
@@ -928,6 +939,8 @@ final class Engine {
                         notes.append(.init(text: "\(label): \(what), ora sono \(have) come nella scena"))
                     } else if have != count, !thorough {
                         continue
+                    } else if have > count, let kept = SpacesManager.keptForUnknownWindows[live.id], kept > 0 {
+                        notes.append(.init(text: "\(label): \(kept == 1 ? "ho lasciato 1 scrivania in più" : "ho lasciato \(kept) scrivanie in più": ci sono finestre che non ho riconosciuto e macOS le avrebbe ammucchiate sulla prima scrivania.", tone: .info))
                     } else if have != count, SpacesManager.missionControlUnreadable {
                         notes.append(.init(text: "\(label): nella scena le scrivanie sono \(count), adesso sono \(have). Su questa versione di macOS non riesco ancora ad aggiungerle o toglierle.", tone: .info))
                     } else if have != count {
@@ -1142,8 +1155,16 @@ final class Engine {
         if thorough, !spacesWanted.isEmpty {
             // Ora che le finestre della scena sono al loro posto tolgo le scrivanie in più, anche con finestre:
             // quelle finestre non sono della scena e macOS le sposta su un'altra scrivania.
+            // Non quelle con finestre di un'app della scena che ha finestre non riconosciute: potrebbero essere
+            // proprio quelle, e macOS le ammucchierebbe tutte sulla prima scrivania del monitor.
+            let placedKeys = Set(assignments.map { Engine.windowKey($0.saved) })
+            let unplacedApps = Set(scene.windows.filter { !placedKeys.contains(Engine.windowKey($0)) }.map(\.bundleID))
+            let protectedApps = Set(WindowManager.regularApps()
+                .filter { app in app.bundleIdentifier.map { unplacedApps.contains($0) } ?? false }
+                .map(\.processIdentifier))
             _ = await SpacesManager.adjustSpaces(wanted: spacesWanted, displays: displays, allowRemove: true,
-                                                 removeOccupied: true, ignoring: Set(ghostWindows.keys))
+                                                 removeOccupied: true, ignoring: Set(ghostWindows.keys),
+                                                 protecting: protectedApps)
             refresh(&assignments, displays: displays)
         }
         reportSpaces()
@@ -1174,7 +1195,9 @@ final class Engine {
             }
         }
         var tabsReopened: [String] = []
-        for index in assignments.indices where assignments[index].saved.bundleID == BrowserBridge.chromeID {
+        // Se macOS blocca i dati di Chrome non so di che profilo è la finestra in primo piano:
+        // Chrome potrebbe aprire le schede in una finestra nuova. Meglio non riaprirle.
+        for index in assignments.indices where assignments[index].saved.bundleID == BrowserBridge.chromeID && !chromeBlocked {
             let saved = assignments[index].saved
             guard let openTabs = assignments[index].tracked.tabs else { continue }
             let profile = saved.chromeProfile ?? assignments[index].tracked.chromeProfile ?? "?"
@@ -1315,8 +1338,14 @@ final class Engine {
         let missing = scene.windows.filter { !placedKeys.contains(Engine.windowKey($0)) }
         // Finestre riaperte ma non sistemate: questo è un problema.
         let notPlaced = missing.filter { reopenedKeys.contains(Engine.windowKey($0)) }
-        // Finestre chiuse dopo il salvataggio, che non so o non devo riaprire: è normale.
-        let closed = missing.filter { !reopenedKeys.contains(Engine.windowKey($0)) }
+        // Finestre che non so o non devo riaprire. Se della stessa app ci sono finestre aperte che non ho abbinato,
+        // probabilmente non è chiusa: non l'ho riconosciuta ed è rimasta dov'era. Va detto, non è normale.
+        let notReopened = missing.filter { !reopenedKeys.contains(Engine.windowKey($0)) }
+        let assignedIDs = Set(assignments.compactMap(\.tracked.windowID))
+        let appsWithOthers = Set(tracked.filter { window in window.windowID.map { !assignedIDs.contains($0) } ?? true }.map(\.bundleID))
+        let unrecognized = notReopened.filter { appsWithOthers.contains($0.bundleID) }
+        // Finestre chiuse dopo il salvataggio: è normale.
+        let closed = notReopened.filter { !appsWithOthers.contains($0.bundleID) }
 
         let wrongDesktop = assignments.filter { $0.saved.desktop != nil && $0.saved.desktop != $0.tracked.desktop }
         // Nel richiamo veloce le finestre sulla scrivania sbagliata non sono un errore: le sposta il richiamo completo.
@@ -1324,7 +1353,7 @@ final class Engine {
         let inPlace = assignments.count - wrongDesktop.count
         if missing.isEmpty && wrongDesktop.isEmpty {
             lines.append(.init(text: "Tutte le \(total) finestre della scena sono al loro posto."))
-        } else if assignments.isEmpty {
+        } else if assignments.isEmpty, unrecognized.isEmpty {
             lines.append(.init(text: "Nessuna finestra della scena è aperta in questo momento.", tone: .info))
         } else if inPlace > 0 {
             lines.append(.init(text: "\(inPlace) finestre su \(total) sono al loro posto."))
@@ -1334,6 +1363,10 @@ final class Engine {
             lines.append(.init(
                 text: "\(closed.count == 1 ? "Una finestra della scena l'hai chiusa" : "\(closed.count) finestre della scena le hai chiuse") dopo il salvataggio e non la riapro: \(names).",
                 tone: .info))
+        }
+        if !unrecognized.isEmpty {
+            let names = Engine.countedList(unrecognized.map { self.windowName($0, profiles: profiles) })
+            notes.append(.init(text: "Tra le finestre aperte non ho riconosciuto \(names): le ho lasciate dove sono.", warning: true))
         }
         if !notPlaced.isEmpty {
             notes.append(.init(text: "Ho riaperto " + Engine.countedList(notPlaced.map { self.windowName($0, profiles: profiles) }) + ", ma non sono riuscito a rimetterle al loro posto.", warning: true))
@@ -1672,6 +1705,10 @@ final class Engine {
     /// per profilo e schede, poi per titolo, infine in ordine. Con strict, una finestra che si può riaprire
     /// (cartella, documento, finestra del browser con le sue schede) non viene data a una finestra qualsiasi.
     func match(_ saved: [SavedWindow], with tracked: [TrackedWindow], strict: Bool = true) -> (assignments: [Assignment], unmatched: [SavedWindow]) {
+        Engine.matchWindows(saved, with: tracked, strict: strict)
+    }
+
+    static func matchWindows(_ saved: [SavedWindow], with tracked: [TrackedWindow], strict: Bool = true) -> (assignments: [Assignment], unmatched: [SavedWindow]) {
         var available = tracked
         var assignments: [Assignment] = []
 
@@ -1685,13 +1722,15 @@ final class Engine {
             }
         }
 
-        // Chrome: stesso profilo e schede in comune, dalla coppia più simile.
+        // Chrome: stesso profilo e schede in comune, dalla coppia più simile. Se le schede non si leggono,
+        // conta almeno la pagina in primo piano, che l'Accessibilità dice sempre.
         var pairs: [(saved: Int, tracked: Int, score: Double)] = []
         for (savedIndex, window) in pending.enumerated() where window.bundleID == BrowserBridge.chromeID {
-            let savedTabs = window.tabs ?? []
+            let savedTabs = window.tabs.flatMap { $0.isEmpty ? nil : $0 } ?? Engine.webAddress(window.documentURL).map { [$0] } ?? []
             guard !savedTabs.isEmpty else { continue }
             for (trackedIndex, candidate) in available.enumerated() where candidate.bundleID == BrowserBridge.chromeID {
-                guard let openTabs = candidate.tabs, Engine.sameProfile(window, candidate) else { continue }
+                let openTabs = candidate.tabs ?? Engine.webAddress(candidate.document).map { [$0] }
+                guard let openTabs, Engine.sameProfile(window, candidate) else { continue }
                 let score = Engine.tabSimilarity(savedTabs, openTabs)
                 if score > 0 { pairs.append((saved: savedIndex, tracked: trackedIndex, score: score)) }
             }
@@ -1721,9 +1760,7 @@ final class Engine {
         var unmatched: [SavedWindow] = []
         for window in stillPending.sorted(by: { $0.index < $1.index }) {
             // Cartelle, documenti e finestre del browser si riaprono: non li assegno a una finestra qualsiasi.
-            let browserTabs = (window.tabs ?? []).filter { !BrowserBridge.isMeeting($0) }
-            let reopenable = window.folderPath != nil || window.documentURL != nil
-                || (BrowserBridge.isBrowser(window.bundleID) && !browserTabs.isEmpty)
+            let reopenable = Engine.isReopenable(window)
             // Tra le finestre aperte della stessa app scelgo la più adatta, non la prima: una finestrella
             // su tutte le scrivanie (un pannello, una mini finestra) non prende il posto della finestra principale.
             let candidates = available.indices.filter { available[$0].bundleID == window.bundleID && Engine.sameProfile(window, available[$0]) }
@@ -1751,6 +1788,27 @@ final class Engine {
         if savedDesktop != nil, desktop == nil, !minimized { cost += 10_000 }
         if display != savedDisplay { cost += 500 }
         return cost
+    }
+
+    /// Una finestra che Ormeggio sa riaprire da sola: una cartella, una finestra del browser con le sue schede,
+    /// un documento salvato sul Mac. Queste non vanno date a una finestra qualsiasi della stessa app.
+    /// Per il browser conta anche la pagina in primo piano, come prima.
+    static func isReopenable(_ window: SavedWindow) -> Bool {
+        if window.folderPath != nil { return true }
+        if BrowserBridge.isBrowser(window.bundleID) {
+            let tabs = (window.tabs ?? []).filter { !BrowserBridge.isMeeting($0) }
+            return !tabs.isEmpty || window.documentURL != nil
+        }
+        return reopenableDocument(window.documentURL) != nil
+    }
+
+    /// Il file del documento, se è un vero documento sul Mac. Non lo è un indirizzo web (Slack e altre app
+    /// dichiarano così la pagina che mostrano), né un file dentro un'app o nei suoi dati di lavoro.
+    nonisolated static func reopenableDocument(_ raw: String?) -> URL? {
+        guard let raw, let url = URL(string: raw), url.isFileURL else { return nil }
+        let path = url.path
+        if path.contains(".app/") || path.contains("/Library/Application Support/") || path.contains("/Library/Caches/") { return nil }
+        return FileManager.default.fileExists(atPath: path) ? url : nil
     }
 
     /// Una pagina riconosciuta per sito e percorso, senza parametri e senza #: così la posta in arrivo
@@ -1787,6 +1845,83 @@ final class Engine {
             tracked[index].activeTab = session.tabs.indices.contains(session.selectedIndex) ? session.tabs[session.selectedIndex] : session.tabs.first
             if tracked[index].chromeProfile == nil { tracked[index].chromeProfile = session.profile }
         }
+
+        // Finestre rimaste senza schede (da macOS 27 i file di Chrome possono essere bloccati):
+        // le chiedo a Chrome con AppleScript, se la persona ha già dato il permesso Automazione.
+        let missing = chromeIndices.filter { tracked[$0].tabs == nil }
+        guard !missing.isEmpty,
+              BrowserBridge.automationCode(bundleID: BrowserBridge.chromeID, ask: false) == 0 else { return }
+        let infos = BrowserBridge.windows(bundleID: BrowserBridge.chromeID)
+        let pairs = pairScriptWindows(missing.map { (title: tracked[$0].title, frame: tracked[$0].frame, document: tracked[$0].document) },
+                                      with: infos)
+        var paired = 0
+        for (position, index) in missing.enumerated() {
+            guard let found = pairs[position], !infos[found].urls.isEmpty else { continue }
+            tracked[index].tabs = infos[found].urls
+            tracked[index].activeTab = infos[found].activeURL ?? infos[found].urls.first
+            paired += 1
+        }
+        Log.write("Schede di Chrome chieste a Chrome: \(infos.count) finestre lette, \(paired) di \(missing.count) riconosciute")
+    }
+
+    /// Abbina le finestre di Chrome viste dall'Accessibilità a quelle lette con AppleScript.
+    /// Prima per indirizzo della scheda in primo piano, poi per titolo, infine per posizione,
+    /// ma solo se non c'è un'altra finestra altrettanto vicina. Ogni finestra al massimo una volta.
+    nonisolated static func pairScriptWindows(_ windows: [(title: String, frame: CGRect, document: String?)],
+                                              with infos: [BrowserWindowInfo]) -> [Int?] {
+        func gap(_ frame: CGRect, _ info: BrowserWindowInfo) -> CGFloat {
+            abs(info.frame.minX - frame.minX) + abs(info.frame.minY - frame.minY)
+                + abs(info.frame.width - frame.width) + abs(info.frame.height - frame.height)
+        }
+        var result = [Int?](repeating: nil, count: windows.count)
+        var usedInfos = Set<Int>()
+
+        func assign(_ candidates: [(window: Int, info: Int, cost: CGFloat)]) {
+            for pair in candidates.sorted(by: { $0.cost < $1.cost })
+            where result[pair.window] == nil && !usedInfos.contains(pair.info) {
+                result[pair.window] = pair.info
+                usedInfos.insert(pair.info)
+            }
+        }
+
+        // 1. Stessa pagina in primo piano.
+        var byPage: [(window: Int, info: Int, cost: CGFloat)] = []
+        for (windowIndex, window) in windows.enumerated() {
+            guard let document = webAddress(window.document) else { continue }
+            for (infoIndex, info) in infos.enumerated() where info.activeURL == document {
+                byPage.append((windowIndex, infoIndex, gap(window.frame, info)))
+            }
+        }
+        assign(byPage)
+
+        // 2. Stesso titolo: macOS aggiunge in fondo "- Google Chrome - Profilo", AppleScript no.
+        var byTitle: [(window: Int, info: Int, cost: CGFloat)] = []
+        for (windowIndex, window) in windows.enumerated() where result[windowIndex] == nil && !window.title.isEmpty {
+            for (infoIndex, info) in infos.enumerated() where !usedInfos.contains(infoIndex) && !info.title.isEmpty {
+                if window.title == info.title || window.title.hasPrefix(info.title + " - ") {
+                    byTitle.append((windowIndex, infoIndex, gap(window.frame, info)))
+                }
+            }
+        }
+        assign(byTitle)
+
+        // 3. Solo la posizione: vale se una sola finestra letta è così vicina.
+        for (windowIndex, window) in windows.enumerated() where result[windowIndex] == nil {
+            let close = infos.indices.filter { !usedInfos.contains($0) && gap(window.frame, infos[$0]) < 80 }
+            guard close.count == 1, let only = close.first else { continue }
+            let rivals = windows.indices.filter { $0 != windowIndex && result[$0] == nil && gap(windows[$0].frame, infos[only]) < 80 }
+            guard rivals.isEmpty else { continue }
+            result[windowIndex] = only
+            usedInfos.insert(only)
+        }
+        return result
+    }
+
+    /// L'indirizzo se è una pagina web (http o https), altrimenti nil.
+    nonisolated static func webAddress(_ address: String?) -> String? {
+        guard let address, let scheme = URL(string: address)?.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else { return nil }
+        return address
     }
 
     private static func sameProfile(_ saved: SavedWindow, _ tracked: TrackedWindow) -> Bool {
@@ -1816,8 +1951,7 @@ final class Engine {
             }
             return true
         }
-        if let raw = saved.documentURL, let url = URL(string: raw), url.isFileURL,
-           FileManager.default.fileExists(atPath: url.path),
+        if let url = Engine.reopenableDocument(saved.documentURL),
            let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: saved.bundleID) {
             let configuration = NSWorkspace.OpenConfiguration()
             configuration.activates = false
@@ -2214,6 +2348,11 @@ final class Engine {
         let sessions = ChromeSession.windows(profiles: BrowserBridge.chromeProfiles())
         lines.append("Chrome dai file di sessione: \(sessions.count) finestre, \(sessions.reduce(0) { $0 + $1.tabs.count }) schede (" + Set(sessions.map(\.profile)).sorted().joined(separator: ", ") + ")")
         lines.append("Dati di Chrome (profili, schede, zoom): " + (BrowserBridge.chromeDataBlocked() ? "bloccati da macOS, serve l'accesso completo al disco" : "leggibili"))
+        if BrowserBridge.automationCode(bundleID: BrowserBridge.chromeID, ask: false) == 0 {
+            let infos = BrowserBridge.windows(bundleID: BrowserBridge.chromeID)
+            lines.append("Chrome con AppleScript: \(infos.count) finestre, \(infos.reduce(0) { $0 + $1.urls.count }) schede, "
+                         + "\(infos.filter { $0.activeURL != nil }.count) con la scheda in primo piano, \(infos.filter { $0.frame.width > 0 }.count) con la posizione")
+        }
         lines.append("Lettura scrivanie: \(SpacesManager.isAvailable ? "disponibile" : "non disponibile")")
         lines.append("Mission Control: " + (SpacesManager.missionControlUnreadable ? "non riconosciuto su questo macOS" : "ok o non ancora usato"))
         lines.append("Scorciatoie ctrl + frecce: \(Engine.desktopShortcutsEnabled ? "attive" : "DISATTIVATE")")
@@ -2277,7 +2416,11 @@ final class Engine {
                 if let tabs = window.tabs { line += " · \(tabs.count) schede" }
                 if let profile = window.chromeProfile { line += " · profilo \(profile)" }
                 if window.folderPath != nil { line += " · cartella" }
-                if window.documentURL != nil { line += " · documento" }
+                if let document = window.documentURL {
+                    // Solo il tipo, mai l'indirizzo: può contenere nomi o codici.
+                    let kind = Engine.webAddress(document) != nil ? "web" : (URL(string: document)?.isFileURL == true ? "file" : "altro")
+                    line += " · documento (\(kind))"
+                }
                 if window.minimized == true { line += " · nel Dock" }
                 if window.fullScreen == true { line += " · tutto schermo" }
                 parts.append(line)
