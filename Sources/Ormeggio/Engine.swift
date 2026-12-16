@@ -940,7 +940,7 @@ final class Engine {
                     } else if have != count, !thorough {
                         continue
                     } else if have > count, let kept = SpacesManager.keptForUnknownWindows[live.id], kept > 0 {
-                        notes.append(.init(text: "\(label): \(kept == 1 ? "ho lasciato 1 scrivania in più" : "ho lasciato \(kept) scrivanie in più": ci sono finestre che non ho riconosciuto e macOS le avrebbe ammucchiate sulla prima scrivania.", tone: .info))
+                        notes.append(.init(text: "\(label): \(kept == 1 ? "ho lasciato 1 scrivania in più" : "ho lasciato \(kept) scrivanie in più"): ci sono finestre che non ho riconosciuto e macOS le avrebbe ammucchiate sulla prima scrivania.", tone: .info))
                     } else if have != count, SpacesManager.missionControlUnreadable {
                         notes.append(.init(text: "\(label): nella scena le scrivanie sono \(count), adesso sono \(have). Su questa versione di macOS non riesco ancora ad aggiungerle o toglierle.", tone: .info))
                     } else if have != count {
@@ -1726,11 +1726,13 @@ final class Engine {
         // conta almeno la pagina in primo piano, che l'Accessibilità dice sempre.
         var pairs: [(saved: Int, tracked: Int, score: Double)] = []
         for (savedIndex, window) in pending.enumerated() where window.bundleID == BrowserBridge.chromeID {
-            let savedTabs = window.tabs.flatMap { $0.isEmpty ? nil : $0 } ?? Engine.webAddress(window.documentURL).map { [$0] } ?? []
+            var savedTabs = window.tabs ?? []
+            if savedTabs.isEmpty, let page = Engine.webAddress(window.documentURL) { savedTabs = [page] }
             guard !savedTabs.isEmpty else { continue }
             for (trackedIndex, candidate) in available.enumerated() where candidate.bundleID == BrowserBridge.chromeID {
-                let openTabs = candidate.tabs ?? Engine.webAddress(candidate.document).map { [$0] }
-                guard let openTabs, Engine.sameProfile(window, candidate) else { continue }
+                var known = candidate.tabs
+                if known == nil, let page = Engine.webAddress(candidate.document) { known = [page] }
+                guard let openTabs = known, Engine.sameProfile(window, candidate) else { continue }
                 let score = Engine.tabSimilarity(savedTabs, openTabs)
                 if score > 0 { pairs.append((saved: savedIndex, tracked: trackedIndex, score: score)) }
             }
@@ -1877,8 +1879,7 @@ final class Engine {
         var usedInfos = Set<Int>()
 
         func assign(_ candidates: [(window: Int, info: Int, cost: CGFloat)]) {
-            for pair in candidates.sorted(by: { $0.cost < $1.cost })
-            where result[pair.window] == nil && !usedInfos.contains(pair.info) {
+            for pair in candidates.sorted(by: { $0.cost < $1.cost }) where result[pair.window] == nil && !usedInfos.contains(pair.info) {
                 result[pair.window] = pair.info
                 usedInfos.insert(pair.info)
             }
