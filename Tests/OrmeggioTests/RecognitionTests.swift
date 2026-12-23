@@ -7,10 +7,11 @@ import CoreGraphics
 @MainActor
 final class RecognitionTests: XCTestCase {
     private func tracked(_ bundleID: String, id: CGWindowID, title: String = "", document: String? = nil,
+                         tabs: [String]? = nil,
                          frame: CGRect = CGRect(x: 0, y: 0, width: 1200, height: 800), desktop: Int? = 1) -> TrackedWindow {
         TrackedWindow(windowID: id, pid: 1, bundleID: bundleID, appName: bundleID, title: title, frame: frame,
                       live: nil, displayKey: "builtin", desktop: desktop, chromeProfile: nil,
-                      isMinimized: false, isFullScreen: false, document: document)
+                      isMinimized: false, isFullScreen: false, document: document, tabs: tabs)
     }
 
     private func saved(_ bundleID: String, title: String, document: String? = nil, tabs: [String]? = nil,
@@ -156,6 +157,45 @@ final class RecognitionTests: XCTestCase {
         let open = [tracked(BrowserBridge.chromeID, id: 30, title: "Altro", document: "https://altro.example.org/")]
         let result = Engine.matchWindows(scene, with: open)
         XCTAssertTrue(result.assignments.isEmpty)
+    }
+
+    // MARK: Numero della finestra o contenuto
+
+    /// Le schede sono passate da una finestra all'altra: conta quello che mostrano, non il numero della finestra.
+    func testChromeContentBeatsWindowNumber() {
+        var mail = saved(BrowserBridge.chromeID, title: "Posta", tabs: ["https://mail.example.com/inbox", "https://docs.example.com/d/1"], index: 0)
+        mail.windowID = 1
+        var calendar = saved(BrowserBridge.chromeID, title: "Calendario", tabs: ["https://calendar.example.com/week"], index: 1)
+        calendar.windowID = 2
+        let open = [
+            tracked(BrowserBridge.chromeID, id: 1, tabs: ["https://calendar.example.com/week"]),
+            tracked(BrowserBridge.chromeID, id: 2, tabs: ["https://mail.example.com/inbox", "https://docs.example.com/d/1"])
+        ]
+        let result = Engine.matchWindows([mail, calendar], with: open)
+        let byTitle = Dictionary(uniqueKeysWithValues: result.assignments.map { ($0.saved.title, $0.tracked.windowID) })
+        XCTAssertEqual(byTitle["Posta"], 2)
+        XCTAssertEqual(byTitle["Calendario"], 1)
+    }
+
+    /// Schede che non si vedono: vale il numero della finestra, come prima.
+    func testWindowNumberWinsWithoutTabs() {
+        var window = saved(BrowserBridge.chromeID, title: "Posta", index: 0)
+        window.windowID = 5
+        let open = [tracked(BrowserBridge.chromeID, id: 6), tracked(BrowserBridge.chromeID, id: 5)]
+        let result = Engine.matchWindows([window], with: open)
+        XCTAssertEqual(result.assignments.first?.tracked.windowID, 5)
+    }
+
+    /// Stesso numero e schede in comune: resta quella, anche se un'altra finestra ha qualcosa di simile.
+    func testWindowNumberWinsWhenContentStillThere() {
+        var window = saved(BrowserBridge.chromeID, title: "Posta", tabs: ["https://mail.example.com/inbox", "https://docs.example.com/d/1"], index: 0)
+        window.windowID = 5
+        let open = [
+            tracked(BrowserBridge.chromeID, id: 5, tabs: ["https://mail.example.com/inbox", "https://docs.example.com/d/1", "https://x.example"]),
+            tracked(BrowserBridge.chromeID, id: 6, tabs: ["https://mail.example.com/other"])
+        ]
+        let result = Engine.matchWindows([window], with: open)
+        XCTAssertEqual(result.assignments.first?.tracked.windowID, 5)
     }
 
     func testWebAddress() {

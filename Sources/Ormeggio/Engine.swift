@@ -1387,8 +1387,13 @@ final class Engine {
         lines += notes.filter { $0.tone == .done } + notes.filter { $0.tone == .warning } + notes.filter { $0.tone == .info }
 
         // La scena è vecchia (finestre chiuse, zoom di Chrome mancante): propongo di aggiornarla con un clic.
-        let stale = !closed.isEmpty || (usesChrome && scene.chromeZoom == nil)
-        if stale {
+        // Finestre di Chrome salvate senza schede (quando macOS le nascondeva): le riconosco solo dal numero
+        // della finestra, ma da allora le schede possono essere passate da una finestra all'altra.
+        let chromeBlind = assignments.contains { $0.saved.bundleID == BrowserBridge.chromeID && ($0.saved.tabs ?? []).isEmpty }
+        let stale = !closed.isEmpty || (usesChrome && scene.chromeZoom == nil) || chromeBlind
+        if chromeBlind {
+            lines.append(.init(text: "Questa scena non sa cosa c'è nelle finestre di Chrome: è stata salvata quando macOS lo nascondeva. Se non sono al posto giusto, sistemale e aggiorna la scena: da lì in poi le riconosco da quello che mostrano.", tone: .info))
+        } else if stale {
             lines.append(.init(text: "Se adesso il Mac è come lo vuoi, aggiorna la scena: Ormeggio dimentica le finestre chiuse e salva lo zoom di Chrome.", tone: .info))
         }
         let hasWarnings = lines.contains(where: \.warning)
@@ -1715,7 +1720,8 @@ final class Engine {
         var pending: [SavedWindow] = []
         for window in saved {
             if let id = window.windowID,
-               let found = available.firstIndex(where: { $0.windowID == id && $0.bundleID == window.bundleID }) {
+               let found = available.firstIndex(where: { $0.windowID == id && $0.bundleID == window.bundleID }),
+               !Engine.contentLivesElsewhere(window, sameID: available[found], among: available) {
                 assignments.append(Assignment(saved: window, tracked: available.remove(at: found)))
             } else {
                 pending.append(window)
@@ -1823,6 +1829,21 @@ final class Engine {
     }
 
     /// Quanto si somigliano due elenchi di schede: pagine in comune, poi siti in comune.
+    /// Chrome: la finestra con lo stesso numero adesso mostra altro, e le schede salvate sono più simili
+    /// a quelle di un'altra finestra aperta. Le schede si spostano da una finestra all'altra: conta quello
+    /// che la finestra mostra, non il suo numero. Se le schede non si vedono, vale il numero come prima.
+    static func contentLivesElsewhere(_ saved: SavedWindow, sameID: TrackedWindow, among open: [TrackedWindow]) -> Bool {
+        guard saved.bundleID == BrowserBridge.chromeID,
+              let savedTabs = saved.tabs, !savedTabs.isEmpty,
+              let here = sameID.tabs, !here.isEmpty else { return false }
+        let scoreHere = tabSimilarity(savedTabs, here)
+        let best = open
+            .filter { $0.bundleID == saved.bundleID && $0.windowID != sameID.windowID }
+            .compactMap { candidate in candidate.tabs.map { tabSimilarity(savedTabs, $0) } }
+            .max() ?? 0
+        return best > scoreHere
+    }
+
     static func tabSimilarity(_ lhs: [String], _ rhs: [String]) -> Double {
         let leftPages = Set(lhs.map(pageKey))
         let rightPages = Set(rhs.map(pageKey))
@@ -2373,7 +2394,8 @@ final class Engine {
             lines.append(line)
             lines.append("   scale disponibili: " + DisplayManager.availableScales(of: display.id).joined(separator: ", "))
         }
-        let tracked = inventory(displays: displays, profiles: [], strict: true)
+        var tracked = inventory(displays: displays, profiles: [], strict: true)
+        Engine.attachChromeTabs(&tracked, profiles: BrowserBridge.chromeProfiles())
         let exposed = tracked.filter { $0.live != nil }.count
         lines.append("Finestre su tutte le scrivanie: \(tracked.count), viste dall'Accessibilità: \(exposed)")
         let visible = tracked.filter { isOnVisibleDesktop($0, displays: displays) || $0.isMinimized }
@@ -2382,6 +2404,17 @@ final class Engine {
         }.sorted()
         lines.append("Sulle scrivanie visibili, viste dall'Accessibilità: " + perApp.joined(separator: ", "))
         lines.append("Finestre per scrivania: " + Engine.describe(tracked))
+        for window in tracked {
+            var line = "   - \(window.appName)"
+            if let id = window.windowID { line += " · id \(id)" }
+            line += " · \(window.displayKey) · " + (window.isMinimized ? "Dock" : "scrivania \(window.desktop.map { "\($0)" } ?? "tutte")")
+            if let display = displays.first(where: { $0.key == window.displayKey }) {
+                line += " · \(Int(window.frame.minX - display.bounds.minX)),\(Int(window.frame.minY - display.bounds.minY))"
+            }
+            line += " \(Int(window.frame.width))×\(Int(window.frame.height))"
+            if let tabs = window.tabs { line += " · \(tabs.count) schede" }
+            lines.append(line)
+        }
         if !ghostWindows.isEmpty {
             lines.append("Finestre fantasma ignorate (chiuse ma tenute in memoria dall'app): " + ghostWindows.values.sorted().joined(separator: ", "))
         }
