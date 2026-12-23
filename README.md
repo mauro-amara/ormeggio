@@ -66,6 +66,16 @@ Il richiamo di solito dura un secondo o due: rimette monitor, posizioni, misure 
 
 Lo zoom di Chrome Ormeggio lo salva da solo, sito per sito e profilo per profilo, e lo rimette quando richiami la scena. Serve soprattutto quando cambi monitor con una risoluzione diversa. In Chrome lo zoom vale per tutto il sito: se nessuna scheda di quel sito è in vista, Ormeggio apre per un attimo una scheda del sito, rimette lo zoom e la richiude. Per le altre app (per esempio Slack): **Vedi le scene…** > menu della scena > **Zoom delle app…**.
 
+Da macOS 27 lo zoom di Chrome si legge solo con un permesso in più. Si dà una volta sola:
+
+1. Apri Impostazioni di Sistema > **Privacy e sicurezza** > **Accesso completo al disco**.
+2. Se Ormeggio è nell'elenco, accendi il suo interruttore. Se non c'è, premi **+** in fondo all'elenco, scegli **Ormeggio** in Applicazioni, premi **Apri** e accendi l'interruttore.
+3. Se macOS chiede **Esci e riapri**, premilo. Se non chiede niente, chiudi Ormeggio dalla sua icona con **Esci** e riaprilo da Applicazioni.
+4. In Chrome metti lo zoom di ogni sito come lo vuoi su quel monitor, con cmd + e cmd -.
+5. Icona di Ormeggio > **Salva scena…**, scrivi il nome della scena e salva: se il nome esiste già, la scena si aggiorna.
+
+Senza questo permesso tutto il resto funziona: Ormeggio riconosce le finestre di Chrome dalle loro schede e le rimette al loro posto. Non riapre le finestre di Chrome chiuse e non tocca lo zoom.
+
 ### Aggiornamenti
 
 Ormeggio controlla ogni mezz'ora se c'è una versione nuova e la installa da solo: si chiude, si aggiorna e si riapre, e le scene restano. Subito dopo arriva una notifica con le novità. Le novità si rileggono in **Impostazioni** > **Novità dell'ultima versione**.
@@ -85,7 +95,10 @@ Icona di Ormeggio > **Impostazioni** > **Disinstalla Ormeggio…**. Toglie l'avv
 | Non vedo l'icona nella barra in alto | Sui Mac con la tacca nello schermo le icone di troppo finiscono dietro la tacca. Chiudi qualche altra app della barra, oppure riapri Ormeggio da Applicazioni. |
 | Il riquadro dice di non toccare mouse e tastiera | Ormeggio sta spostando le finestre: aspetta qualche secondo che finisca. |
 | Una finestra non torna al suo posto | Richiama di nuovo la scena. Se succede sempre, prepara una segnalazione. |
-| Le finestre di Chrome non si riaprono e lo zoom non torna (macOS 27 e successivi) | Da macOS 27 i dati di Chrome si leggono solo con un permesso in più: Impostazioni di Sistema > **Privacy e sicurezza** > **Accesso completo al disco**, accendi Ormeggio. È facoltativo: senza, tutto il resto funziona. |
+| Il riquadro dice "Tra le finestre aperte non ho riconosciuto…" | Quelle finestre sono cambiate da quando hai salvato la scena (per esempio hanno altre schede). Ormeggio le lascia dove sono. Mettile al loro posto e aggiorna la scena con **Salva scena…** e lo stesso nome. |
+| Le finestre di Chrome vanno sulla scrivania giusta, ma con le schede sbagliate | La scena è stata salvata quando macOS nascondeva le schede di Chrome, e Ormeggio lo dice nel riquadro. Mettile come le vuoi e premi **Aggiorna** nel riquadro, oppure **Salva scena…** con lo stesso nome. |
+| Sono rimaste scrivanie in più | Ormeggio non toglie una scrivania se ci sono finestre che non ha riconosciuto: togliendola, macOS le metterebbe tutte sulla prima scrivania. Lo dice nel riquadro. |
+| Lo zoom di Chrome non torna, o le finestre di Chrome chiuse non si riaprono (macOS 27 e successivi) | Serve l'Accesso completo al disco: vedi i passi in [Zoom](#zoom). È facoltativo: senza, tutto il resto funziona. |
 | Il riquadro dice che non riesce ad aggiungere o togliere scrivanie | Su alcune versioni di macOS Mission Control cambia e Ormeggio deve adattarsi. Le scrivanie restano come sono, il resto funziona. Prepara una segnalazione: serve per sistemarlo. |
 
 ### Se macOS non apre Ormeggio
@@ -126,12 +139,13 @@ Non serve aver trascinato Ormeggio in Applicazioni: questa riga lo scarica e lo 
 | Finestre su monitor e scrivania giusti | Accessibilità; per cambiare scrivania trascina la finestra e usa ctrl + frecce |
 | Numero di scrivanie | Le aggiunge e le toglie da Mission Control (non se ci sono app a tutto schermo) |
 | Cartelle del Finder | Le riapre |
-| Schede di Chrome e Safari | Le riapre nella finestra giusta |
+| Schede di Chrome e Safari | Le riapre nella finestra giusta (da macOS 27, per Chrome serve l'Accesso completo al disco) |
+| Finestre di Chrome | Le riconosce da quello che mostrano, anche se sposti le schede da una finestra all'altra |
 | Profili di Chrome | Li riconosce dal pulsante del profilo, altrimenti li chiede al salvataggio |
 | Documenti | Li riapre se l'app li dichiara |
 | Impostazioni di Sistema | Riapre la pagina che era aperta |
 | Finestre fuori dalla scena | Sulle scrivanie della scena le riduce nel Dock, tranne le riunioni (si spegne da Impostazioni) |
-| Zoom di Chrome | Lo rimette sito per sito senza riaprire le app web (WhatsApp Web resta collegato) |
+| Zoom di Chrome | Lo rimette sito per sito senza riaprire le app web (WhatsApp Web resta collegato). Da macOS 27 serve l'Accesso completo al disco |
 
 ## Limiti
 

@@ -50,6 +50,9 @@ Ormeggio lo usano altre persone: ogni versione deve fare almeno tutto quello che
 Il messaggio di commit diventa la notifica che arriva a tutti: una riga di titolo e poi righe che iniziano con "- ",
 scritte per chi usa l'app, non per chi sviluppa.
 
+Nella stessa versione si aggiorna anche il README su GitHub, ogni volta che cambia qualcosa per chi usa l'app:
+cosa fa, permessi, passi da seguire, tabella "Se qualcosa non va". Il README deve sempre descrivere l'ultima versione.
+
 ### 5. Pubblicazione e verifica
 
 - Si alza `CFBundleShortVersionString` e `CFBundleVersion` in `Resources/Info.plist`, poi si fa push su `main`.
